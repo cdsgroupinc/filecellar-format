@@ -128,6 +128,17 @@ struct ReaderTests {
         #expect(output.contains("Everything checked verifies."))
     }
 
+    // One path in one Snapshot: what a Legal hold on a path keeps (#550), its trees down to it and everything under it, and
+    // no pack whole.
+    @Test func verifyChecksOnePathInOneSnapshot() throws {
+        let (status, output) = run(["verify", export.path, "latest", "/Users/anna/Documents/Photos/", "--kit", exportKit.path, "--secret", secret])
+        #expect(status == 0, "\(output)")
+        #expect(output.contains("/Users/anna/Documents/Photos/: 3 items, every chunk found and verified"), "\(output)")
+        #expect(!output.contains("pack,"))
+        #expect(output.contains("Everything checked verifies."))
+        #expect(run(["verify", export.path, "latest", "/Users/anna/Documents/Nowhere", "--kit", exportKit.path, "--secret", secret]).status == 2)
+    }
+
     @Test func verifyFindsAnAlteredChunkAndARestoreStopsAtIt() throws {
         let folder = try copy()
         defer { try? FileManager.default.removeItem(at: folder) }

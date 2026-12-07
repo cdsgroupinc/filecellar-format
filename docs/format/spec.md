@@ -1,6 +1,6 @@
 # FileCellar Repository Format
 
-Version 1.0 · Dec 6, 2026
+Version 1.0 · Dec 7, 2026
 
 This document specifies how a FileCellar Repository is laid out on a Destination: its keys, objects and metadata, as FileCellar writes them and as a reader reads them. It is precise enough that an independent reader can list, verify and restore a Repository from this document alone (ADR 0005); FileCellar's open-source reader, `filecellar-reader`, reads it with the same code FileCellar writes it with.
 
@@ -476,6 +476,7 @@ A Cloud-only item is a node for a file or folder that was a cloud placeholder on
 - **A Snapshot exists once its manifest does.** A writer writes a Snapshot's packs, then its index segments, then its manifest, last. Packs and segments that no manifest needs are leftovers of an interrupted backup, and a reader ignores them.
 - **Packs are per Destination** (ADR 0009). The same chunk may live in different packs on different Destinations, and each Destination has its own index. Only Snapshot manifests and the chunks themselves (identified by chunk ID) are the same everywhere.
 - **Snapshots are thinned.** A Destination keeps the Snapshots its Retention keeps; the others' manifests are deleted, and later their packs. A reader reads what is there.
+- **A Snapshot may be kept for a path alone.** A Legal hold on a path (ADR 0064) can keep a Snapshot's manifest with only what a reader needs to read that path: the trees from its root down to the path, everything under it, the packs and index segments that hold and locate those, and every Key epoch record and Writer registry version. A reader restores and verifies that path from such a Snapshot as from any other; what's outside it is missing, and a reader that checks the whole Snapshot reports it so.
 
 ## 8. Open items
 

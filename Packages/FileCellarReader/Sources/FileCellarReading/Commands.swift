@@ -29,8 +29,8 @@ public struct Commands {
           Lists a folder in a Snapshot.
       filecellar-reader restore <source> <snapshot> <path> --to <folder> --kit <kit> [--secret <secret>] [--device <name>]
           Restores a file or folder into <folder>, verifying everything it reads.
-      filecellar-reader verify <source> [<snapshot>] --kit <kit> [--secret <secret>] [--device <name>]
-          Checks every signature and object, or one Snapshot's.
+      filecellar-reader verify <source> [<snapshot> [<path>]] --kit <kit> [--secret <secret>] [--device <name>]
+          Checks every signature and object, or one Snapshot's, or what one path in it needs, as a Legal hold on a path keeps.
 
     <kit> is an export kit (an Organization's, which opens all its Devices' backups) or a recovery kit (one Device's).
     Its secret is asked for when not given; FILECELLAR_KIT_SECRET also gives it.
@@ -98,11 +98,12 @@ public struct Commands {
             for line in report.notRestored { print("Not restored: \(line)") }
             return 0
         case "verify":
-            guard (1...2).contains(options.positional.count) else { throw ReaderError.usage("verify <source> [<snapshot>] --kit <kit>") }
+            guard (1...3).contains(options.positional.count) else { throw ReaderError.usage("verify <source> [<snapshot> [<path>]] --kit <kit>") }
             var status: Int32 = 0
             for repository in try repositories(options) {
                 print("\(repository.entry.name) at \(repository.store.location)")
-                let report = try repository.verify(snapshot: options.positional.count == 2 ? options.positional[1] : nil)
+                let report = try repository.verify(snapshot: options.positional.count >= 2 ? options.positional[1] : nil,
+                                                   path: options.positional.count == 3 ? options.positional[2] : nil)
                 for line in report.checked { print("  Verified: \(line)") }
                 for line in report.notes { print("  Note: \(line)") }
                 for line in report.problems { print("  PROBLEM: \(line)") }
