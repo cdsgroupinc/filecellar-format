@@ -65,6 +65,15 @@ struct ReaderTests {
         let (status, output) = run(["snapshots", export.path, "--kit", exportKit.path, "--secret", secret])
         #expect(status == 0)
         #expect(output.contains("5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a  verified      by Mac, test"), "\(output)")
+        #expect(output.contains("2026-11-30 00:53:20 UTC"), "\(output)")
+    }
+
+    @Test func aSnapshotIsNamedByItsTimeAsSnapshotsShowsItOrAsItsNameHasIt() throws {
+        let repository = try opened(kit: exportKit)
+        for selector in ["2026-11-30 00:53:20 UTC", "2026-11-30T00:53:20Z", "20261130T005320Z", "5a5a", "latest"] {
+            #expect(try repository.snapshot(selector).snapshotID == Data(repeating: 0x5A, count: 16), "\(selector)")
+        }
+        #expect(throws: ReaderError.self) { try repository.snapshot("2026-11-30 00:53:21 UTC") }
     }
 
     @Test func lsListsAFolderAsItWasBackedUp() throws {

@@ -37,7 +37,7 @@ public struct Commands {
     <source> is the folder that holds the backup (a drive's FileCellar folder, an export to a drive, or one Device's folder
     in either), or s3://bucket/prefix, with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION and, for a provider other
     than AWS, AWS_ENDPOINT_URL in the environment.
-    <snapshot> is "latest", a Snapshot's ID or the start of it, or its time as yyyyMMddTHHmmssZ, as `snapshots` lists them.
+    <snapshot> is "latest", a Snapshot's ID or the start of it, or its time as `snapshots` lists it (quoted, "2026-11-30 00:53:20 UTC") or as yyyyMMddTHHmmssZ.
     <path> is as it was backed up, from /; or, in a Snapshot of one folder, from that folder.
     """
 

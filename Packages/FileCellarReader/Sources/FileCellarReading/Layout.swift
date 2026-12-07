@@ -72,7 +72,15 @@ public enum Layout {
         return String(format: "%04d", parts.year ?? 0) + two(parts.month) + two(parts.day) + "T" + two(parts.hour) + two(parts.minute) + two(parts.second) + "Z"
     }
 
-    static func seconds(_ stamp: String) -> Int64? {
+    /// A time as a Snapshot's name has it (20261130T005320Z), or as `snapshots` shows it (2026-11-30 00:53:20 UTC, or
+    /// with a T and a Z in ISO 8601's way).
+    static func seconds(_ given: String) -> Int64? {
+        var stamp = given.trimmingCharacters(in: .whitespaces)
+        if stamp.hasSuffix(" UTC") { stamp = String(stamp.dropLast(4)) + "Z" }
+        if stamp.count == 19 || stamp.count == 20, Array(stamp)[4] == "-" {
+            stamp = stamp.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: ":", with: "").replacingOccurrences(of: " ", with: "T")
+            if !stamp.hasSuffix("Z") { stamp += "Z" }
+        }
         let characters = Array(stamp)
         guard characters.count == 16, characters[8] == "T", characters[15] == "Z" else { return nil }
         func number(_ range: Range<Int>) -> Int? { Int(String(characters[range])) }

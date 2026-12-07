@@ -246,7 +246,7 @@ public final class OpenedRepository: @unchecked Sendable {
         } else {
             let wanted = selector.lowercased()
             guard wanted.count >= 4, wanted.allSatisfy(\.isHexDigit) else {
-                throw ReaderError.usage("Name a Snapshot by its ID, at least its first 4 hex digits, its time as yyyyMMddTHHmmssZ, or \"latest\"")
+                throw ReaderError.usage("Name a Snapshot by its ID, at least its first 4 hex digits, its time as `snapshots` lists it, or \"latest\"")
             }
             matches = all.filter { $0.id.hex.hasPrefix(wanted) }
         }
