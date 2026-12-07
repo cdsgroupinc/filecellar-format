@@ -1,0 +1,16 @@
+name: Test
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format
+        run: swift test
+        working-directory: Packages/FileCellarFormat
+      - name: Reader
+        run: swift test
+        working-directory: Packages/FileCellarReader
