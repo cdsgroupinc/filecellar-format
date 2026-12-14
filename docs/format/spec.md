@@ -305,7 +305,7 @@ The key and nonce are the 44 bytes of `HKDF-SHA256(index key, salt: seed, info: 
 
 **Which segment wins.** Among segments that no other segment supersedes, a later `written` time wins, then the lower writer key ID, then the higher sequence. The index isn't authoritative, so a reader whose first choice fails verification tries the next segment's location.
 
-**Superseded segments.** A segment that lists others in its field 7 replaces them: a reader ignores any segment that another one present supersedes. Every segment is encrypted with the index key of the Key epoch it was written in, and a reader opens each with that epoch's index key (§2.6).
+**Superseded segments.** A segment that lists others in its field 7 replaces them: a reader ignores any segment that another one present supersedes. Writers merge segments this way as they pile up, and a superseded segment may stay on a Destination long after it's replaced, as Object Lock keeps it until its lock ends; a merge may also name chunks that segments it doesn't supersede name too, and "which segment wins" settles them as for any two segments. Every segment is encrypted with the index key of a Key epoch, which its header names, and a reader opens each with that epoch's index key (§2.6). A segment names only chunks in packs sealed to its own epoch, so a reader whose keys reach back no further than an epoch still finds every chunk of that epoch's Snapshots: a merge takes the segments of one epoch only and is encrypted with that epoch's index key, even when a later epoch is current.
 
 ### 3.7 Trees
 

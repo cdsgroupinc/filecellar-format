@@ -23,6 +23,19 @@ public struct S3Store: Store {
     let prefix: String
     let signer: SigV4
     let sessionToken: String?
+    /// Sends a request and waits for its answer; a test answers instead.
+    var transport: @Sendable (URLRequest) throws -> (status: Int, body: Data) = Fetch.run
+    /// Waits between tries; a test notes how long instead.
+    var pause: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+
+    /// The pauses before each try again, doubling (#989): a request the bucket couldn't answer for now, one that timed out
+    /// or couldn't connect, a 5xx or a 429 asking it to slow down, is tried five times in all, over about eight seconds.
+    static let pauses: [TimeInterval] = [0.5, 1, 2, 4]
+
+    /// A request that got no answer at all: no connection, or one that timed out.
+    struct Unreached: Error, Equatable {
+        let words: String
+    }
 
     public init(url: String, environment: [String: String]) throws {
         guard url.hasPrefix("s3://") else { throw ReaderError.usage("\(url) isn't an s3:// URL") }
@@ -74,7 +87,9 @@ public struct S3Store: Store {
     }
 
     public func descending(into name: String) -> Store {
-        S3Store(endpoint: endpoint, pathStyle: pathStyle, bucket: bucket, prefix: key(name), signer: signer, sessionToken: sessionToken)
+        var store = S3Store(endpoint: endpoint, pathStyle: pathStyle, bucket: bucket, prefix: key(name), signer: signer, sessionToken: sessionToken)
+        (store.transport, store.pause) = (transport, pause)
+        return store
     }
 
     /// ListObjectsV2, every page.
@@ -95,7 +110,24 @@ public struct S3Store: Store {
         return (keys, folders)
     }
 
+    /// One request, tried again after a pause while the bucket can't answer it for now; the last answer, or why there was none.
     private func send(key: String?, query: [(String, String)]) throws -> (status: Int, body: Data) {
+        var tries = 0
+        while true {
+            tries += 1
+            let last = tries > Self.pauses.count
+            do {
+                // Signed afresh each time, as its date must be near the request's.
+                let answer = try transport(request(key: key, query: query))
+                if last || (answer.status < 500 && answer.status != 429) { return answer }
+            } catch let unreached as Unreached {
+                if last { throw ReaderError.storage("The bucket couldn't be reached, after \(tries) tries: \(unreached.words)") }
+            }
+            pause(Self.pauses[tries - 1])
+        }
+    }
+
+    private func request(key: String?, query: [(String, String)]) throws -> URLRequest {
         // The path as signed: the object's key, unencoded, after the bucket when addressed path-style.
         var path = endpoint.path.hasSuffix("/") ? String(endpoint.path.dropLast()) : endpoint.path
         if pathStyle { path += "/" + bucket }
@@ -119,12 +151,12 @@ public struct S3Store: Store {
         for (name, value) in headers where name != "host" { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue(signer.authorization(method: "GET", path: path, query: query, headers: headers, payloadHash: empty, date: date),
                          forHTTPHeaderField: "Authorization")
-        return try Fetch.run(request)
+        return request
     }
 }
 
 /// One request, waited for: the reader works one object at a time.
-private final class Fetch: @unchecked Sendable {
+final class Fetch: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private var result: Result<(Int, Data), Error> = .failure(ReaderError.storage("No answer"))
 
@@ -132,7 +164,7 @@ private final class Fetch: @unchecked Sendable {
         let fetch = Fetch()
         let task = URLSession.shared.dataTask(with: request) { data, response, error in
             if let error {
-                fetch.result = .failure(ReaderError.storage("The bucket couldn't be reached: \(error.localizedDescription)"))
+                fetch.result = .failure(S3Store.Unreached(words: error.localizedDescription))
             } else {
                 fetch.result = .success(((response as? HTTPURLResponse)?.statusCode ?? 0, data ?? Data()))
             }

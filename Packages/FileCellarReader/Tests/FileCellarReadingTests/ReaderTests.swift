@@ -1,5 +1,8 @@
 import FileCellarFormat
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import FileCellarReading
 #if canImport(Darwin)
@@ -209,6 +212,50 @@ struct ReaderTests {
         )
         #expect(authorization == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, "
             + "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+    }
+
+    /// A bucket's answers, in turn, as a test gives them; and the pauses taken between them.
+    final class Answers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answers: [Result<(status: Int, body: Data), Error>]
+        private(set) var asked = 0
+        private(set) var paused: [TimeInterval] = []
+        init(_ answers: [Result<(status: Int, body: Data), Error>]) { self.answers = answers }
+        func next(_ request: URLRequest) throws -> (status: Int, body: Data) {
+            try lock.withLock {
+                asked += 1
+                return answers.count > 1 ? answers.removeFirst() : answers[0]
+            }.get()
+        }
+        func pause(_ seconds: TimeInterval) { lock.withLock { paused.append(seconds) } }
+    }
+
+    func bucket(_ answers: Answers) -> S3Store {
+        var store = S3Store(endpoint: URL(string: "https://bucket.s3.us-east-1.amazonaws.com")!, pathStyle: false, bucket: "bucket", prefix: "repo",
+                            signer: SigV4(accessKey: "a", secretKey: "b", region: "us-east-1"), sessionToken: nil)
+        store.transport = { try answers.next($0) }
+        store.pause = { answers.pause($0) }
+        return store
+    }
+
+    // #989: a request a bucket couldn't answer for now (a 503 asking to slow down, a 500, one that timed out) is asked
+    // again after a pause that doubles, a few times, before the reader gives up; one it answered for good isn't.
+    @Test func aBucketThatCantAnswerForNowIsAskedAgainAfterAPause() throws {
+        let answers = Answers([.success((503, Data("SlowDown".utf8))), .failure(S3Store.Unreached(words: "timed out")), .success((500, Data())),
+                               .success((200, Data("pack".utf8)))])
+        #expect(try bucket(answers).get("packs/ab/ab12.pack") == Data("pack".utf8))
+        #expect(answers.asked == 4)
+        #expect(answers.paused == [0.5, 1, 2])
+
+        let throttled = Answers([.success((429, Data()))])
+        #expect(throws: ReaderError.self) { try bucket(throttled).get("packs/ab/ab12.pack") }
+        #expect(throttled.asked == 5, "given up on after five tries")
+        #expect(throttled.paused == [0.5, 1, 2, 4])
+
+        let missing = Answers([.success((404, Data()))])
+        #expect(throws: ReaderError.missing("s3://bucket/repo/packs/ab/ab12.pack")) { try bucket(missing).get("packs/ab/ab12.pack") }
+        #expect(missing.asked == 1, "not there is an answer")
+        #expect(bucket(missing).descending(into: "more").location == "s3://bucket/repo/more")
     }
 
     @Test func anS3SourceNeedsCredentials() {
