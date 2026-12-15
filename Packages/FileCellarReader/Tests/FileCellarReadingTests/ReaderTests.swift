@@ -1,5 +1,10 @@
-import FileCellarFormat
+@_spi(FileCellarWriter) import FileCellarFormat
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+@preconcurrency import Crypto // swift-crypto does not mark its key types Sendable
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -256,6 +261,106 @@ struct ReaderTests {
         #expect(throws: ReaderError.missing("s3://bucket/repo/packs/ab/ab12.pack")) { try bucket(missing).get("packs/ab/ab12.pack") }
         #expect(missing.asked == 1, "not there is an answer")
         #expect(bucket(missing).descending(into: "more").location == "s3://bucket/repo/more")
+    }
+
+    // #992: a Recovery kit made for managed storage carries its cloud copy's place and a key that only reads it, so the
+    // reader alone fetches the backups: `kit:` as the source, or the bucket's s3:// URL with no AWS key of one's own.
+    static let carried = KitStorage(endpoint: "https://s3.us-west-004.backblazeb2.com", region: "us-west-004", bucket: "fc-harbor",
+                                    prefix: "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c", keyID: "004kitkey0001", secret: "K004kitsecret")
+
+    /// The fixture's recovery kit sealed again with `storage`, as FileCellar seals one for managed storage: field 6, version 1.1.
+    func kitCarrying(_ storage: KitStorage) throws -> URL {
+        let opened = try RecoveryKit.openKit(Data(contentsOf: recoveryKit), secret: secret)
+        let key = opened.key
+        let nonce = AES.GCM.Nonce()
+        let header = RecoveryKit.magic + Data([0, 1, 0, 1]) + Data.bigEndian(key.keyEpoch) + key.repositoryID.bytes + Data(nonce)
+        let payload = CBOR.map([
+            (.unsigned(0), .text("recovery-kit")), (.unsigned(1), .unsigned(1)), (.unsigned(2), .bytes(key.privateKey.rawRepresentation)),
+            (.unsigned(3), .bytes(key.idKey.bytes)), (.unsigned(4), .bytes(key.indexKey.bytes)),
+            (.unsigned(6), .map([(.unsigned(0), .text(storage.endpoint)), (.unsigned(1), .text(storage.region)), (.unsigned(2), .text(storage.bucket)),
+                                 (.unsigned(3), .text(storage.prefix)), (.unsigned(4), .text(storage.keyID)), (.unsigned(5), .text(storage.secret))])),
+        ]).encoded()
+        let sealed = try AES.GCM.seal(payload, using: RecoveryKit.key(secret: RecoveryKit.bytes(of: secret), repositoryID: key.repositoryID,
+                                                                     keyEpoch: key.keyEpoch), nonce: nonce, authenticating: header)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("carrying-\(UUID().uuidString).filecellarkit")
+        try (header + sealed.ciphertext + sealed.tag).write(to: url)
+        return url
+    }
+
+    /// Managed storage as the reader asks it: the fixture's export as the bucket `fc-harbor`, answering only requests
+    /// signed with the kit's key, at the kit's endpoint, path-style.
+    final class ManagedBucket: @unchecked Sendable {
+        let root: URL
+        private let lock = NSLock()
+        private(set) var requests: [URLRequest] = []
+        init(_ root: URL) { self.root = root }
+
+        func answer(_ request: URLRequest) throws -> (status: Int, body: Data) {
+            lock.withLock { requests.append(request) }
+            guard request.url?.host == "s3.us-west-004.backblazeb2.com",
+                  request.value(forHTTPHeaderField: "Authorization")?.contains("Credential=004kitkey0001/") == true else { return (403, Data()) }
+            let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            let path = components.path
+            guard path.hasPrefix("/fc-harbor/") else { return (403, Data()) }
+            let key = String(path.dropFirst("/fc-harbor/".count))
+            if !key.isEmpty {
+                let file = root.appendingPathComponent(key)
+                guard let data = FileManager.default.contents(atPath: file.path) else { return (404, Data()) }
+                return (200, data)
+            }
+            let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            let prefix = query["prefix"] ?? ""
+            var keys: [String] = [], folders = Set<String>()
+            let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])!
+            for case let file as URL in walker where (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                let name = String(file.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
+                guard name.hasPrefix(prefix) else { continue }
+                if query["delimiter"] == "/", let slash = name.dropFirst(prefix.count).firstIndex(of: "/") {
+                    folders.insert(String(name[..<name.index(after: slash)]))
+                } else {
+                    keys.append(name)
+                }
+            }
+            let xml = "<ListBucketResult><IsTruncated>false</IsTruncated>" + keys.map { "<Contents><Key>\($0)</Key></Contents>" }.joined()
+                + folders.sorted().map { "<CommonPrefixes><Prefix>\($0)</Prefix></CommonPrefixes>" }.joined() + "</ListBucketResult>"
+            return (200, Data(xml.utf8))
+        }
+    }
+
+    @Test func aKitForManagedStorageReadsItsCloudCopyWithTheKeyItCarries() throws {
+        let kit = try kitCarrying(Self.carried)
+        #expect(try Kit.open(Data(contentsOf: kit), secret: secret).entries[0].storage == Self.carried)
+        let bucket = ManagedBucket(export)
+        let lines = Lines()
+        var commands = Commands(environment: [:], print: { lines.append($0) })
+        commands.transport = { try bucket.answer($0) }
+        #expect(commands.run(["snapshots", "kit:", "--kit", kit.path, "--secret", secret]) == 0, "\(lines.text)")
+        #expect(lines.text.contains("verified"))
+        #expect(lines.text.contains("s3://fc-harbor/\(repositoryFolder)"))
+        #expect(!bucket.requests.isEmpty)
+        #expect(bucket.requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization")?.contains("Credential=004kitkey0001/20") == true })
+
+        // The bucket's own URL, with no AWS key in the environment, reads with the kit's key too; one given in the
+        // environment is used instead.
+        let more = Lines()
+        var named = Commands(environment: [:], print: { more.append($0) })
+        named.transport = { try bucket.answer($0) }
+        #expect(named.run(["snapshots", "s3://fc-harbor", "--kit", kit.path, "--secret", secret]) == 0, "\(more.text)")
+        #expect(more.text.contains("verified"))
+
+        let open = Lines()
+        #expect(Commands(environment: [:], print: { open.append($0) }).run(["open", kit.path, "--secret", secret]) == 0)
+        #expect(open.text.contains("Its cloud copy: s3://fc-harbor/\(repositoryFolder)"))
+        #expect(!open.text.contains("K004kitsecret"))
+    }
+
+    @Test func aKitMadeBeforeStillOpensAndCarriesNoKey() throws {
+        let opened = try Kit.open(Data(contentsOf: recoveryKit), secret: secret)
+        #expect(opened.entries[0].storage == nil)
+        #expect(Array(try Data(contentsOf: recoveryKit)[4..<8]) == [0, 1, 0, 0])
+        let (status, output) = run(["snapshots", "kit:", "--kit", recoveryKit.path, "--secret", secret])
+        #expect(status == 2)
+        #expect(output.contains("carries no key to its cloud copy"))
     }
 
     @Test func anS3SourceNeedsCredentials() {

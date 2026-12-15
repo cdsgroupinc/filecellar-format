@@ -170,6 +170,9 @@ public struct PackDirectory: Sendable {
     /// Where the chunk's sealed bytes are in the pack, as its own contents say.
     public func range(of id: ChunkID) -> Range<Int>? { locations[id]?.range }
 
+    /// Every chunk the pack's contents list, in no particular order: what a writer rebuilding the index from packs reads.
+    public var chunkIDs: [ChunkID] { Array(locations.keys) }
+
     /// Decrypts the chunk from its sealed bytes alone, and checks its plaintext has that ID (spec §2.4).
     public func chunk(_ id: ChunkID, sealed: Data) throws -> Data {
         guard let (position, range) = locations[id] else { throw PackError.chunkNotFound }

@@ -47,6 +47,36 @@ public enum RecoveryKitError: Error, Equatable {
     case wrongSecret
 }
 
+/// What a Recovery kit for a cloud copy in FileCellar-managed storage carries (spec §2.8, #992, ADR 0026 amended 14 Dec
+/// 2026): an S3 endpoint, its region and bucket, the Device's prefix there, and a key that only lists and reads that
+/// bucket, its Organization's own. With it the open-source reader fetches the backups with the kit alone.
+public struct KitStorage: Equatable, Sendable {
+    public var endpoint: String
+    public var region: String
+    public var bucket: String
+    /// The Device's prefix in the bucket (spec §3.9), without the trailing slash.
+    public var prefix: String
+    public var keyID: String
+    public var secret: String
+
+    public init(endpoint: String, region: String, bucket: String, prefix: String, keyID: String, secret: String) {
+        self.endpoint = endpoint
+        self.region = region
+        self.bucket = bucket
+        self.prefix = prefix
+        self.keyID = keyID
+        self.secret = secret
+    }
+}
+
+/// Everything a Recovery kit holds.
+public struct OpenedRecoveryKit: Sendable {
+    public var key: RepositoryKey
+    public var histories: [UInt32: Curve25519.KeyAgreement.PrivateKey]
+    /// Where its backups are and a key that reads them, for a kit made since #992 for managed storage; nil otherwise.
+    public var storage: KitStorage?
+}
+
 /// A recovery kit (spec §2.8, ADR 0015): the Repository key sealed under a secret FileCellar generates and shows
 /// once, which an admin keeps with the kit, so a lost Mac's backups can be opened on another. The secret is
 /// 128 random bits, so a fast key derivation is enough, and any language can open a kit. Opening a kit is here; making
@@ -104,6 +134,13 @@ public enum RecoveryKit {
     /// The Repository key, and the history keys the kit carries, by the epoch each opens back from: none for a kit made
     /// before its Owner was given the history, or before kits carried it.
     public static func openWithHistories(_ kit: Data, secret: String) throws -> (key: RepositoryKey, histories: [UInt32: Curve25519.KeyAgreement.PrivateKey]) {
+        let opened = try openKit(kit, secret: secret)
+        return (opened.key, opened.histories)
+    }
+
+    /// The Repository key, the history keys, and the storage key a kit made for managed storage carries (field 6, version
+    /// 1.1). Any minor version opens: a minor version only adds fields, and fields this doesn't know are ignored.
+    public static func openKit(_ kit: Data, secret: String) throws -> OpenedRecoveryKit {
         let kit = Data(kit)
         guard kit.count > headerSize + 16, kit.prefix(4) == magic, kit[4] == 0, kit[5] == 1 else { throw RecoveryKitError.notAKit }
         let secret = try bytes(of: secret)
@@ -133,7 +170,13 @@ public enum RecoveryKit {
                     histories[epoch] = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Fields.bytes(history.item(1), count: 32))
                 }
             }
-            return (key, histories)
+            var storage: KitStorage?
+            if fields.values[6] != nil {
+                let given = try Fields(fields.item(6))
+                storage = KitStorage(endpoint: try given.text(0), region: try given.text(1), bucket: try given.text(2), prefix: try given.text(3),
+                                     keyID: try given.text(4), secret: try given.text(5))
+            }
+            return OpenedRecoveryKit(key: key, histories: histories, storage: storage)
         } catch let error as RecoveryKitError {
             throw error
         } catch {

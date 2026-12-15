@@ -1,6 +1,6 @@
 # FileCellar Repository Format
 
-Version 1.0 · Dec 7, 2026
+Version 1.1 · Dec 14, 2026
 
 This document specifies how a FileCellar Repository is laid out on a Destination: its keys, objects and metadata, as FileCellar writes them and as a reader reads them. It is precise enough that an independent reader can list, verify and restore a Repository from this document alone (ADR 0005); FileCellar's open-source reader, `filecellar-reader`, reads it with the same code FileCellar writes it with.
 
@@ -26,7 +26,7 @@ There is no object that records a version for the whole Repository. Each object 
 - **Support promise.** Every reader release MUST read every earlier major version, forever. Writers write only the current version.
 - A Repository is upgraded to a newer version only by its own full key holder, explicitly, never silently as a side effect of reading.
 
-Every object this document describes is at format 1.0, or object version 1.
+Every object this document describes is at format 1.0, or object version 1, except a recovery kit that carries its cloud copy's storage key (§2.8), which is 1.1.
 
 There is no Repository configuration object. One may be added later as a compatible addition, which a reader that predates it ignores.
 
@@ -176,7 +176,11 @@ kit key = HKDF-SHA256(secret (16 bytes), salt: Repository ID, info: "filecellar 
 | Header | `"FCRK"`, major version (u16), minor version (u16), Key epoch (u32), Repository ID (16 bytes), nonce (12 bytes) | 40 bytes |
 | Sealed | AES-256-GCM ciphertext under the kit key, with the header as AAD, then the 16-byte tag | Varies |
 
-The sealed payload is a deterministic CBOR map (§3.10): 0 type tag `"recovery-kit"`, 1 object version 1, 2 the private key (32 bytes), 3 the ID key (32 bytes), 4 the index key (32 bytes), all of the Key epoch the header names, and, only in a kit made once the Owner was given the history an Owner change held back (§2.6, ADR 0029), 5 the history keys: an array, by epoch, of maps 0 the epoch the history key opens back from (u32), 1 its private key (32 bytes). A reader that doesn't know field 5 opens the kit as one without it. A secret can't be taken back once seen, so a recovery kit is revoked by moving the Repository to a new Key epoch (§2.6, ADR 0011), not by deleting the kit: it then opens only what was written up to its own epoch.
+The sealed payload is a deterministic CBOR map (§3.10): 0 type tag `"recovery-kit"`, 1 object version 1, 2 the private key (32 bytes), 3 the ID key (32 bytes), 4 the index key (32 bytes), all of the Key epoch the header names, and, only in a kit made once the Owner was given the history an Owner change held back (§2.6, ADR 0029), 5 the history keys: an array, by epoch, of maps 0 the epoch the history key opens back from (u32), 1 its private key (32 bytes). A reader that doesn't know field 5 opens the kit as one without it.
+
+**Storage key (format 1.1, #992).** A recovery kit for a Repository in FileCellar-managed storage, made since 14 Dec 2026, also holds 6 its cloud copy's place and a key that only reads it: a map 0 the S3 endpoint (text, an `https://` URL), 1 its region (text), 2 the bucket (text), 3 the Repository's prefix in it (text, the backup source's ID as §3.9 names it, without a trailing `/`), 4 the access key ID (text), 5 the secret access key (text). The bucket is the Organization's own and holds its Repositories alone; the key lists and reads all of it, can't write, delete or change a lock, and doesn't expire, though FileCellar revokes it when a newer kit replaces this one or the Organization leaves FileCellar. A reader reaches the Repository with it, path-style, signing with AWS Signature Version 4 for service `s3` in that region, as it would with credentials of its own. Such a kit's header says minor version 1; one without field 6 says 0. A reader of format 1.0 opens a 1.1 kit as one without field 6, as the rules of §1.2 have it; a reader that knows field 6 opens a 1.0 kit as before, with no storage key. A writer MUST NOT put field 6 in a kit for a Repository anywhere else, such as an Organization's own bucket, whose keys aren't FileCellar's to give.
+
+A secret can't be taken back once seen, so a recovery kit is revoked by moving the Repository to a new Key epoch (§2.6, ADR 0011), not by deleting the kit: it then opens only what was written up to its own epoch.
 
 **Export kit (ADR 0051).** The Export wrapping of every Repository of an Organization leaving FileCellar, in one file kept apart from the Repositories, so a reader opens each of them in the Organization's bucket with the file and its secret alone. The secret is made and shown as a recovery kit's, and keyed the same way, with the Organization in the Repository's place:
 

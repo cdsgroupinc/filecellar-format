@@ -24,6 +24,9 @@ public struct Kit: Sendable {
         public var key: RepositoryKey
         public var released: [UInt32: RepositoryKey]
         public var histories: [UInt32: Curve25519.KeyAgreement.PrivateKey]
+        /// Where its cloud copy is in FileCellar-managed storage, and a key that only reads it: a recovery kit made since
+        /// #992 for managed storage carries it (spec §2.8, field 6).
+        public var storage: KitStorage? = nil
 
         public var repositoryID: RepositoryID { key.repositoryID }
         /// What a person calls it: the Device's name, or the Repository's ID.
@@ -48,8 +51,9 @@ public struct Kit: Sendable {
             })
         case Data("FCRK".utf8):
             do {
-                let (key, histories) = try RecoveryKit.openWithHistories(data, secret: secret)
-                return Kit(kind: .recovery, entries: [Entry(device: nil, prefix: nil, key: key, released: [:], histories: histories)])
+                let opened = try RecoveryKit.openKit(data, secret: secret)
+                return Kit(kind: .recovery, entries: [Entry(device: nil, prefix: opened.storage?.prefix, key: opened.key, released: [:],
+                                                            histories: opened.histories, storage: opened.storage)])
             } catch let error as RecoveryKitError {
                 throw Self.problem(error)
             }

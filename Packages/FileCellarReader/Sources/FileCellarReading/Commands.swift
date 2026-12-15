@@ -1,5 +1,8 @@
 import FileCellarFormat
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// The commands, as `filecellar-reader` runs them: arguments in, lines out, and an exit status.
 ///
@@ -12,6 +15,8 @@ public struct Commands {
     public var print: (String) -> Void
     /// Asks for the kit's secret when none was given; nil when there's no one to ask.
     public var askSecret: () -> String?
+    /// Sends a request to a bucket a kit names and waits for its answer; a test answers instead.
+    var transport: (@Sendable (URLRequest) throws -> (status: Int, body: Data))?
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment, print: @escaping (String) -> Void = { Swift.print($0) },
                 askSecret: @escaping () -> String? = { nil }) {
@@ -36,7 +41,8 @@ public struct Commands {
     Its secret is asked for when not given; FILECELLAR_KIT_SECRET also gives it.
     <source> is the folder that holds the backup (a drive's FileCellar folder, an export to a drive, or one Device's folder
     in either), or s3://bucket/prefix, with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION and, for a provider other
-    than AWS, AWS_ENDPOINT_URL in the environment.
+    than AWS, AWS_ENDPOINT_URL in the environment. A recovery kit made for FileCellar-managed storage carries its cloud
+    copy's place and a key that only reads it: give kit: as the source, or that bucket's s3:// URL with no AWS key set.
     <snapshot> is "latest", a Snapshot's ID or the start of it, or its time as `snapshots` lists it (quoted, "2026-11-30 00:53:20 UTC") or as yyyyMMddTHHmmssZ.
     <path> is as it was backed up, from /; or, in a Snapshot of one folder, from that folder.
     """
@@ -132,6 +138,9 @@ public struct Commands {
             if !entry.released.isEmpty { line += "  with the keys of epochs \(entry.released.keys.sorted().map(String.init).joined(separator: ", ")), before Owner changes" }
             if !entry.histories.isEmpty { line += "  with the history of epochs \(entry.histories.keys.sorted().map(String.init).joined(separator: ", "))" }
             print(line)
+            if let storage = entry.storage {
+                print("  Its cloud copy: s3://\(storage.bucket)/\(storage.prefix) at \(storage.endpoint), read with the key the kit carries (give kit: as the source)")
+            }
         }
         return 0
     }
@@ -171,7 +180,7 @@ public struct Commands {
     private func repositories(_ options: Options) throws -> [OpenedRepository] {
         guard let kitPath = options.values["kit"] else { throw ReaderError.usage("Which kit opens it? Give --kit <kit>") }
         let kit = try kit(kitPath, options)
-        let store = try openStore(options.positional[0], environment: environment)
+        let store = try source(options.positional[0], kit: kit)
         let found = try Locate.repositories(in: store, for: kit, device: options.values["device"])
         for entry in kit.entries where options.values["device"] == nil && !found.contains(where: { $0.entry.repositoryID == entry.repositoryID }) {
             print("Not found in \(store.location): \(entry.name)")
@@ -180,6 +189,25 @@ public struct Commands {
             throw ReaderError.cannotOpen("Nothing in \(store.location) is a Repository this kit opens")
         }
         return try found.map { try OpenedRepository.open($0.store, with: $0.entry) }
+    }
+
+    /// The source a command names: `kit:`, the cloud copy the kit names, read with its key (#992); that bucket's s3:// URL
+    /// with no AWS key in the environment, likewise; anything else as `openStore` opens it.
+    private func source(_ location: String, kit: Kit) throws -> Store {
+        let carried = kit.entries.lazy.compactMap(\.storage).first
+        var store: S3Store?
+        if location == "kit:" {
+            guard let carried else {
+                throw ReaderError.usage("This kit carries no key to its cloud copy: give the folder or s3:// URL that holds the backup")
+            }
+            store = try S3Store(kitStorage: carried)
+        } else if location.hasPrefix("s3://"), let carried, environment["AWS_ACCESS_KEY_ID"] == nil,
+                  location.dropFirst(5).prefix(while: { $0 != "/" }) == carried.bucket {
+            store = try S3Store(kitStorage: carried, prefix: String(location.dropFirst(5).drop(while: { $0 != "/" })))
+        }
+        guard var store else { return try openStore(location, environment: environment) }
+        if let transport { store.transport = transport }
+        return store
     }
 
     private func one(_ repositories: [OpenedRepository]) throws -> OpenedRepository {

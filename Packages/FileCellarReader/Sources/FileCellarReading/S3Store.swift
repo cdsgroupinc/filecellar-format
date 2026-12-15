@@ -1,3 +1,4 @@
+import FileCellarFormat
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -59,6 +60,17 @@ public struct S3Store: Store {
         }
         self.init(endpoint: endpoint, pathStyle: pathStyle, bucket: bucket, prefix: prefix,
                   signer: SigV4(accessKey: accessKey, secretKey: secretKey, region: region), sessionToken: environment["AWS_SESSION_TOKEN"])
+    }
+
+    /// The cloud copy a recovery kit made for managed storage names, read with the key it carries (#992): at `prefix` in
+    /// its bucket, the Device's own when not given.
+    public init(kitStorage storage: KitStorage, prefix: String? = nil) throws {
+        guard let endpoint = URL(string: storage.endpoint), endpoint.scheme == "https", endpoint.host != nil else {
+            throw ReaderError.notUnderstood("the kit's cloud copy isn't at an https:// endpoint: \(storage.endpoint)")
+        }
+        let prefix = (prefix ?? storage.prefix).split(separator: "/").joined(separator: "/")
+        self.init(endpoint: endpoint, pathStyle: true, bucket: storage.bucket, prefix: prefix,
+                  signer: SigV4(accessKey: storage.keyID, secretKey: storage.secret, region: storage.region), sessionToken: nil)
     }
 
     init(endpoint: URL, pathStyle: Bool, bucket: String, prefix: String, signer: SigV4, sessionToken: String?) {
